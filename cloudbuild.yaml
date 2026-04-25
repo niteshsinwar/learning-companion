@@ -1,0 +1,59 @@
+steps:
+  # Run tests first — fail the build before touching production
+  - name: python:3.12-slim
+    id: test
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        pip install --quiet -r requirements-dev.txt &&
+        pytest tests/ -v --tb=short --cov=. --cov-report=term-missing
+
+  # Build the container image
+  - name: gcr.io/cloud-builders/docker
+    id: build
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/learning-companion/app:$COMMIT_SHA
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/learning-companion/app:latest
+      - .
+    waitFor:
+      - test
+
+  # Push to Artifact Registry
+  - name: gcr.io/cloud-builders/docker
+    id: push
+    args:
+      - push
+      - --all-tags
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/learning-companion/app
+    waitFor:
+      - build
+
+  # Deploy to Cloud Run
+  - name: gcr.io/cloud-builders/gcloud
+    id: deploy
+    args:
+      - run
+      - deploy
+      - learning-companion
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/learning-companion/app:$COMMIT_SHA
+      - --region=${_REGION}
+      - --platform=managed
+      - --allow-unauthenticated
+      - --min-instances=0
+      - --max-instances=5
+      - --memory=512Mi
+      - --cpu=1
+      - --set-env-vars=GOOGLE_CLOUD_PROJECT=$PROJECT_ID,VERTEX_LOCATION=${_REGION}
+      - --service-account=learning-companion-sa@$PROJECT_ID.iam.gserviceaccount.com
+    waitFor:
+      - push
+
+substitutions:
+  _REGION: us-central1
+
+options:
+  logging: CLOUD_LOGGING_ONLY

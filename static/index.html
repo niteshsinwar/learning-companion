@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Intelligent Learning Companion — AI-powered personalised tutor powered by Google Vertex AI Gemini" />
+  <meta name="theme-color" content="#1a73e8" />
+  <title>Learning Companion — Powered by Gemini</title>
+
+  <!-- Preconnect to Google Fonts for performance -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&family=Roboto+Mono&display=swap" rel="stylesheet" />
+
+  <style>
+    /* ── Design tokens ──────────────────────────────────────────────────── */
+    :root {
+      --color-primary:      #1a73e8;
+      --color-primary-dark: #1558b0;
+      --color-surface:      #ffffff;
+      --color-bg:           #f8f9fa;
+      --color-border:       #dadce0;
+      --color-text:         #202124;
+      --color-text-muted:   #5f6368;
+      --color-success:      #137333;
+      --color-warning:      #b06000;
+      --color-error:        #c5221f;
+      --color-ai-bubble:    #e8f0fe;
+      --color-user-bubble:  #1a73e8;
+      --radius:             12px;
+      --shadow:             0 2px 6px rgba(0,0,0,.12);
+      --font-body:          'Google Sans', system-ui, sans-serif;
+      --font-mono:          'Roboto Mono', monospace;
+      --focus-ring:         0 0 0 3px rgba(26,115,232,.4);
+    }
+
+    /* Respect OS-level dark mode preference — WCAG 1.4.3 colour contrast maintained */
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --color-surface:      #1e1e2e;
+        --color-bg:           #12121a;
+        --color-border:       #3a3a4a;
+        --color-text:         #e2e8f0;
+        --color-text-muted:   #94a3b8;
+        --color-ai-bubble:    #2a3f6f;
+        --color-user-bubble:  #2563eb;
+      }
+    }
+
+    /* ── Reset & base ───────────────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font-body);
+      background: var(--color-bg);
+      color: var(--color-text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Skip-to-main link — WCAG 2.4.1 Bypass Blocks */
+    .skip-link {
+      position: absolute;
+      top: -40px;
+      left: 0;
+      background: var(--color-primary);
+      color: #fff;
+      padding: 8px 16px;
+      text-decoration: none;
+      border-radius: 0 0 8px 0;
+      z-index: 1000;
+      font-weight: 500;
+    }
+    .skip-link:focus { top: 0; }
+
+    /* Visible focus ring for keyboard nav — WCAG 2.4.7 */
+    :focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 4px; }
+
+    /* ── Header ─────────────────────────────────────────────────────────── */
+    header {
+      background: var(--color-surface);
+      border-bottom: 1px solid var(--color-border);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      box-shadow: var(--shadow);
+    }
+    header svg { flex-shrink: 0; }
+    header h1 {
+      font-size: 1.2rem;
+      font-weight: 700;
+      color: var(--color-primary);
+    }
+    .level-badge {
+      margin-left: auto;
+      padding: 4px 12px;
+      background: var(--color-ai-bubble);
+      color: var(--color-primary);
+      border-radius: 20px;
+      font-size: 0.8rem;
+      font-weight: 500;
+      text-transform: capitalize;
+    }
+
+    /* ── Layout ─────────────────────────────────────────────────────────── */
+    .app-layout {
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      flex: 1;
+      overflow: hidden;
+      height: calc(100vh - 57px);
+    }
+
+    /* ── Sidebar ────────────────────────────────────────────────────────── */
+    aside {
+      background: var(--color-surface);
+      border-right: 1px solid var(--color-border);
+      display: flex;
+      flex-direction: column;
+      padding: 16px;
+      gap: 20px;
+      overflow-y: auto;
+    }
+    aside h2 {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--color-text-muted);
+      text-transform: uppercase;
+      letter-spacing: .05em;
+    }
+
+    /* Profile setup form */
+    .profile-form { display: flex; flex-direction: column; gap: 10px; }
+    .form-group { display: flex; flex-direction: column; gap: 4px; }
+    label { font-size: 0.875rem; font-weight: 500; }
+    select, input[type="text"] {
+      padding: 8px 10px;
+      border: 1px solid var(--color-border);
+      border-radius: 8px;
+      background: var(--color-bg);
+      color: var(--color-text);
+      font-family: var(--font-body);
+      font-size: 0.875rem;
+      width: 100%;
+    }
+    select:focus, input[type="text"]:focus { border-color: var(--color-primary); }
+
+    /* Progress section */
+    .progress-bar-wrap {
+      background: var(--color-border);
+      border-radius: 99px;
+      height: 8px;
+      overflow: hidden;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      border-radius: 99px;
+      background: var(--color-primary);
+      transition: width .4s ease;
+    }
+
+    /* Topic chips */
+    .topic-list { display: flex; flex-wrap: wrap; gap: 6px; }
+    .topic-chip {
+      padding: 4px 10px;
+      border-radius: 99px;
+      font-size: 0.78rem;
+      font-weight: 500;
+      cursor: pointer;
+      background: var(--color-ai-bubble);
+      color: var(--color-primary);
+      border: 1px solid transparent;
+      transition: background .15s;
+    }
+    .topic-chip:hover, .topic-chip:focus-visible {
+      background: var(--color-primary);
+      color: #fff;
+    }
+    .topic-chip[aria-pressed="true"] {
+      background: var(--color-primary);
+      color: #fff;
+    }
+
+    /* ── Chat pane ──────────────────────────────────────────────────────── */
+    main {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    #chat-log {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      scroll-behavior: smooth;
+    }
+
+    /* ARIA live region for screen-reader announcements */
+    .sr-only {
+      position: absolute;
+      width: 1px; height: 1px;
+      padding: 0; margin: -1px;
+      overflow: hidden;
+      clip: rect(0,0,0,0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* Chat bubbles */
+    .message {
+      display: flex;
+      gap: 10px;
+      max-width: 80%;
+      animation: fadeIn .2s ease;
+    }
+    .message.user { align-self: flex-end; flex-direction: row-reverse; }
+    .message.ai   { align-self: flex-start; }
+
+    .avatar {
+      width: 34px; height: 34px;
+      border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+      font-size: 1rem;
+    }
+    .message.ai .avatar   { background: var(--color-primary); color: #fff; }
+    .message.user .avatar { background: #e8f5e9; color: #1b5e20; }
+
+    .bubble {
+      padding: 12px 16px;
+      border-radius: var(--radius);
+      font-size: 0.925rem;
+      line-height: 1.6;
+      max-width: 100%;
+      word-break: break-word;
+    }
+    .message.ai .bubble {
+      background: var(--color-ai-bubble);
+      border-bottom-left-radius: 4px;
+    }
+    .message.user .bubble {
+      background: var(--color-user-bubble);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+
+    /* Typing indicator */
+    .typing-indicator .bubble {
+      display: flex; gap: 5px; align-items: center;
+      padding: 14px 18px;
+    }
+    .dot {
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: var(--color-text-muted);
+      animation: bounce .9s infinite;
+    }
+    .dot:nth-child(2) { animation-delay: .15s; }
+    .dot:nth-child(3) { animation-delay: .30s; }
+
+    @keyframes bounce {
+      0%,80%,100% { transform: translateY(0); }
+      40%          { transform: translateY(-6px); }
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    /* ── Input bar ──────────────────────────────────────────────────────── */
+    .input-bar {
+      padding: 14px 20px;
+      background: var(--color-surface);
+      border-top: 1px solid var(--color-border);
+      display: flex;
+      gap: 10px;
+      align-items: flex-end;
+    }
+    #user-input {
+      flex: 1;
+      resize: none;
+      min-height: 44px;
+      max-height: 160px;
+      padding: 10px 14px;
+      border: 1px solid var(--color-border);
+      border-radius: 22px;
+      background: var(--color-bg);
+      color: var(--color-text);
+      font-family: var(--font-body);
+      font-size: 0.925rem;
+      line-height: 1.5;
+      overflow-y: auto;
+    }
+    #user-input:focus { border-color: var(--color-primary); }
+
+    .send-btn {
+      width: 44px; height: 44px;
+      border-radius: 50%;
+      background: var(--color-primary);
+      color: #fff;
+      border: none;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+      transition: background .15s, transform .1s;
+    }
+    .send-btn:hover  { background: var(--color-primary-dark); }
+    .send-btn:active { transform: scale(.93); }
+    .send-btn:disabled { background: var(--color-border); cursor: not-allowed; }
+
+    /* Char counter — keyboard accessibility hint */
+    #char-count {
+      font-size: 0.75rem;
+      color: var(--color-text-muted);
+      align-self: center;
+    }
+    #char-count.near-limit { color: var(--color-warning); }
+    #char-count.at-limit   { color: var(--color-error); }
+
+    /* ── Error toast ─────────────────────────────────────────────────────── */
+    #error-toast {
+      position: fixed;
+      bottom: 80px; left: 50%;
+      transform: translateX(-50%);
+      background: var(--color-error);
+      color: #fff;
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-size: 0.875rem;
+      font-weight: 500;
+      box-shadow: var(--shadow);
+      display: none;
+      z-index: 999;
+      role: alert;
+    }
+
+    /* ── Responsive: collapse sidebar on mobile ──────────────────────────── */
+    @media (max-width: 680px) {
+      .app-layout { grid-template-columns: 1fr; }
+      aside { display: none; }
+    }
+
+    /* ── High-contrast mode support (WCAG 1.4.11) ───────────────────────── */
+    @media (forced-colors: active) {
+      .bubble, .topic-chip, .send-btn { border: 1px solid ButtonText; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- WCAG 2.4.1 — skip navigation for keyboard users -->
+<a href="#chat-input-region" class="skip-link">Skip to conversation</a>
+
+<!-- Live region — screen readers announce new AI messages without focus change -->
+<div id="live-region" aria-live="polite" aria-atomic="false" class="sr-only"></div>
+
+<header role="banner">
+  <!-- Gemini logo SVG -->
+  <svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" style="stop-color:#4285F4"/>
+        <stop offset="100%" style="stop-color:#34A853"/>
+      </linearGradient>
+    </defs>
+    <circle cx="24" cy="24" r="22" fill="url(#g1)" />
+    <text x="50%" y="55%" dominant-baseline="middle" text-anchor="middle"
+          fill="white" font-size="20" font-family="sans-serif">✦</text>
+  </svg>
+  <h1>Learning Companion</h1>
+  <span class="level-badge" id="level-display" aria-label="Current knowledge level">beginner</span>
+</header>
+
+<div class="app-layout">
+  <!-- Sidebar -->
+  <aside aria-label="Learning settings and progress">
+
+    <section aria-labelledby="profile-heading">
+      <h2 id="profile-heading">Your Profile</h2>
+      <form class="profile-form" id="profile-form" novalidate>
+        <div class="form-group">
+          <label for="user-name">Display name</label>
+          <input type="text" id="user-name" value="Learner" maxlength="60"
+                 autocomplete="nickname" aria-required="true" />
+        </div>
+        <div class="form-group">
+          <label for="knowledge-level">Starting level</label>
+          <select id="knowledge-level" aria-describedby="level-hint">
+            <option value="beginner" selected>Beginner</option>
+            <option value="intermediate">Intermediate</option>
+            <option value="advanced">Advanced</option>
+          </select>
+          <span id="level-hint" class="sr-only">
+            The AI will automatically adjust this as you learn
+          </span>
+        </div>
+        <div class="form-group">
+          <label for="learning-style">Learning style</label>
+          <select id="learning-style">
+            <option value="example" selected>Example-first</option>
+            <option value="conceptual">Concept-first</option>
+            <option value="visual">Visual / Analogies</option>
+          </select>
+        </div>
+      </form>
+    </section>
+
+    <section aria-labelledby="progress-heading">
+      <h2 id="progress-heading">Session Progress</h2>
+      <div style="margin-top:6px; font-size:.85rem; color:var(--color-text-muted)">
+        Understanding score
+      </div>
+      <div class="progress-bar-wrap" role="progressbar"
+           aria-valuenow="50" aria-valuemin="0" aria-valuemax="100"
+           aria-label="Current understanding score" id="progress-bar-wrap">
+        <div class="progress-bar-fill" id="progress-bar" style="width:50%"></div>
+      </div>
+      <div style="font-size:.8rem; color:var(--color-text-muted); margin-top:4px"
+           id="progress-label">50%</div>
+    </section>
+
+    <section aria-labelledby="topics-heading">
+      <h2 id="topics-heading">Explore Topics</h2>
+      <div class="topic-list" role="list" aria-label="Available learning topics">
+        <button class="topic-chip" role="listitem" aria-pressed="false"
+                data-topic="variables">Variables</button>
+        <button class="topic-chip" role="listitem" aria-pressed="false"
+                data-topic="functions">Functions</button>
+        <button class="topic-chip" role="listitem" aria-pressed="false"
+                data-topic="loops">Loops</button>
+        <button class="topic-chip" role="listitem" aria-pressed="false"
+                data-topic="classes">OOP / Classes</button>
+        <button class="topic-chip" role="listitem" aria-pressed="false"
+                data-topic="recursion">Recursion</button>
+        <button class="topic-chip" role="listitem" aria-pressed="false"
+                data-topic="algorithms">Algorithms</button>
+        <button class="topic-chip" role="listitem" aria-pressed="false"
+                data-topic="machine learning">Machine Learning</button>
+      </div>
+    </section>
+
+    <section aria-labelledby="suggested-heading">
+      <h2 id="suggested-heading">Suggested Next</h2>
+      <div class="topic-list" id="suggested-topics" role="list"
+           aria-label="Suggested next topics based on your progress">
+        <span style="font-size:.82rem; color:var(--color-text-muted)">
+          Start a conversation to get suggestions
+        </span>
+      </div>
+    </section>
+
+  </aside>
+
+  <!-- Main chat area -->
+  <main aria-label="Conversation with Learning Companion">
+
+    <div id="chat-log" role="log" aria-label="Conversation history" aria-live="off">
+      <!-- Welcome message -->
+      <div class="message ai" role="article" aria-label="Assistant message">
+        <div class="avatar" aria-hidden="true">✦</div>
+        <div class="bubble">
+          <strong>Welcome!</strong> I'm your personalised Learning Companion, powered by Google Gemini. 🎓
+          <br/><br/>
+          Tell me what you'd like to learn today, or pick a topic from the sidebar.
+          I'll adapt my explanations to your level and pace as we go.
+        </div>
+      </div>
+    </div>
+
+    <div id="chat-input-region" class="input-bar" role="region" aria-label="Message input">
+      <label for="user-input" class="sr-only">Type your message</label>
+      <textarea
+        id="user-input"
+        placeholder="Ask me anything you want to learn…"
+        rows="1"
+        maxlength="2000"
+        aria-describedby="char-count"
+        autocomplete="off"
+        spellcheck="true"
+      ></textarea>
+      <span id="char-count" aria-live="polite" aria-label="Characters remaining">0 / 2000</span>
+      <button class="send-btn" id="send-btn"
+              aria-label="Send message"
+              title="Send (Enter)">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
+             aria-hidden="true" focusable="false">
+          <path d="M2 21l21-9L2 3v7l15 2-15 2v7z" fill="currentColor"/>
+        </svg>
+      </button>
+    </div>
+
+  </main>
+</div>
+
+<div id="error-toast" role="alert" aria-live="assertive"></div>
+
+<script>
+  /* ── State ─────────────────────────────────────────────────────────────── */
+  const state = {
+    userId: 'user_' + Math.random().toString(36).slice(2, 10),
+    sessionId: 'sess_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+    selectedTopic: null,
+    isStreaming: false,
+    profileCreated: false,
+  };
+
+  /* ── DOM refs ──────────────────────────────────────────────────────────── */
+  const chatLog    = document.getElementById('chat-log');
+  const input      = document.getElementById('user-input');
+  const sendBtn    = document.getElementById('send-btn');
+  const charCount  = document.getElementById('char-count');
+  const liveRegion = document.getElementById('live-region');
+  const errorToast = document.getElementById('error-toast');
+  const progressBar     = document.getElementById('progress-bar');
+  const progressBarWrap = document.getElementById('progress-bar-wrap');
+  const progressLabel   = document.getElementById('progress-label');
+  const levelDisplay    = document.getElementById('level-display');
+  const suggestedTopics = document.getElementById('suggested-topics');
+
+  /* ── Helpers ───────────────────────────────────────────────────────────── */
+  function showError(msg, durationMs = 4000) {
+    errorToast.textContent = msg;
+    errorToast.style.display = 'block';
+    setTimeout(() => { errorToast.style.display = 'none'; }, durationMs);
+  }
+
+  function scrollToBottom() {
+    chatLog.scrollTo({ top: chatLog.scrollHeight, behavior: 'smooth' });
+  }
+
+  /* Auto-grow textarea — keeps the UI clean for multi-line messages */
+  function autoGrow() {
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+    const len = input.value.length;
+    charCount.textContent = `${len} / 2000`;
+    charCount.className = len > 1900 ? 'at-limit' : len > 1700 ? 'near-limit' : '';
+  }
+
+  function appendMessage(role, text, temporary = false) {
+    const wrap = document.createElement('div');
+    wrap.className = `message ${role}`;
+    wrap.setAttribute('role', 'article');
+    wrap.setAttribute('aria-label', role === 'ai' ? 'Assistant message' : 'Your message');
+    if (temporary) wrap.id = 'streaming-bubble';
+
+    const avatar = document.createElement('div');
+    avatar.className = 'avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.textContent = role === 'ai' ? '✦' : '🧑';
+
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble';
+    bubble.textContent = text;
+
+    wrap.appendChild(avatar);
+    wrap.appendChild(bubble);
+    chatLog.appendChild(wrap);
+    scrollToBottom();
+    return bubble;
+  }
+
+  function showTypingIndicator() {
+    const wrap = document.createElement('div');
+    wrap.className = 'message ai typing-indicator';
+    wrap.id = 'typing-indicator';
+    wrap.setAttribute('aria-label', 'Assistant is typing');
+
+    const avatar = document.createElement('div');
+    avatar.className = 'avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.textContent = '✦';
+
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble';
+    bubble.setAttribute('aria-hidden', 'true');
+    [1,2,3].forEach(() => {
+      const d = document.createElement('div'); d.className = 'dot'; bubble.appendChild(d);
+    });
+
+    wrap.appendChild(avatar);
+    wrap.appendChild(bubble);
+    chatLog.appendChild(wrap);
+    scrollToBottom();
+  }
+
+  function removeTypingIndicator() {
+    document.getElementById('typing-indicator')?.remove();
+  }
+
+  function updateProgress(score) {
+    const pct = Math.round(score * 100);
+    progressBar.style.width = pct + '%';
+    progressBarWrap.setAttribute('aria-valuenow', pct);
+    progressLabel.textContent = pct + '%';
+  }
+
+  function updateSuggested(topics) {
+    if (!topics || topics.length === 0) return;
+    suggestedTopics.innerHTML = '';
+    topics.forEach(t => {
+      const btn = document.createElement('button');
+      btn.className = 'topic-chip';
+      btn.setAttribute('role', 'listitem');
+      btn.setAttribute('aria-pressed', 'false');
+      btn.setAttribute('data-topic', t);
+      btn.textContent = t.charAt(0).toUpperCase() + t.slice(1);
+      btn.addEventListener('click', () => selectTopic(btn));
+      suggestedTopics.appendChild(btn);
+    });
+  }
+
+  /* ── Profile management ────────────────────────────────────────────────── */
+  async function ensureProfile() {
+    if (state.profileCreated) return;
+    const name  = document.getElementById('user-name').value.trim() || 'Learner';
+    const level = document.getElementById('knowledge-level').value;
+    const style = document.getElementById('learning-style').value;
+
+    try {
+      const res = await fetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: state.userId,
+          display_name: name,
+          knowledge_level: level,
+          learning_style: style,
+        }),
+      });
+      if (res.ok || res.status === 409) {
+        state.profileCreated = true;
+        levelDisplay.textContent = level;
+      }
+    } catch {
+      /* Non-fatal — server will create a default profile on first chat */
+    }
+  }
+
+  /* ── Topic selection ───────────────────────────────────────────────────── */
+  function selectTopic(btn) {
+    document.querySelectorAll('.topic-chip[aria-pressed="true"]').forEach(b => {
+      b.setAttribute('aria-pressed', 'false');
+    });
+    state.selectedTopic = btn.dataset.topic;
+    btn.setAttribute('aria-pressed', 'true');
+    input.placeholder = `Ask me about ${state.selectedTopic}…`;
+    input.focus();
+  }
+
+  document.querySelectorAll('.topic-chip').forEach(btn => {
+    btn.addEventListener('click', () => selectTopic(btn));
+  });
+
+  /* ── Send message ──────────────────────────────────────────────────────── */
+  async function sendMessage() {
+    const text = input.value.trim();
+    if (!text || state.isStreaming) return;
+
+    await ensureProfile();
+    appendMessage('user', text);
+    input.value = '';
+    autoGrow();
+
+    state.isStreaming = true;
+    sendBtn.disabled = true;
+    showTypingIndicator();
+
+    let streamBubble = null;
+    let accumulated = '';
+
+    try {
+      const res = await fetch('/api/chat/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: state.sessionId,
+          user_id: state.userId,
+          message: text,
+          topic: state.selectedTopic,
+        }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: 'Request failed' }));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        const chunk = decoder.decode(value, { stream: true });
+        const lines = chunk.split('\n');
+
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          const token = line.slice(6);
+          if (token === '[DONE]') break;
+
+          if (!streamBubble) {
+            removeTypingIndicator();
+            streamBubble = appendMessage('ai', '', true);
+          }
+          accumulated += token;
+          streamBubble.textContent = accumulated;
+          scrollToBottom();
+        }
+      }
+
+      /* Announce to screen readers after full response arrives */
+      liveRegion.textContent = accumulated;
+
+    } catch (err) {
+      removeTypingIndicator();
+      showError('Could not reach the server. Please try again.');
+      appendMessage('ai', 'Sorry, I encountered an error. Please try again.');
+    } finally {
+      state.isStreaming = false;
+      sendBtn.disabled = false;
+      input.focus();
+    }
+
+    /* Non-streaming fallback: fetch suggestions & progress asynchronously */
+    try {
+      const progressRes = await fetch(`/api/users/${state.userId}/progress`);
+      if (progressRes.ok) {
+        const data = await progressRes.json();
+        const trend = data.understanding_trend;
+        if (trend && trend.length > 0) {
+          updateProgress(trend[trend.length - 1]);
+        }
+        levelDisplay.textContent = data.current_level;
+        updateSuggested(
+          data.topics_completed
+            .flatMap(t => [t])  /* placeholder — server returns suggestions via /api/chat */
+        );
+      }
+    } catch { /* progress update is non-critical */ }
+  }
+
+  /* ── Event listeners ───────────────────────────────────────────────────── */
+  sendBtn.addEventListener('click', sendMessage);
+
+  /* Enter sends; Shift+Enter creates a new line — standard chat convention */
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  input.addEventListener('input', autoGrow);
+
+  /* Re-create profile when settings change */
+  document.getElementById('knowledge-level').addEventListener('change', () => {
+    state.profileCreated = false;
+  });
+  document.getElementById('learning-style').addEventListener('change', () => {
+    state.profileCreated = false;
+  });
+</script>
+</body>
+</html>
