@@ -1,9 +1,12 @@
 """
-Vertex AI Gemini integration for the Learning Companion.
+Gemini integration for the Learning Companion.
 
-Safety settings are explicitly configured (not left at defaults) to block
-harmful content while keeping educational discussions open — this ensures
-consistent behaviour across model updates.
+Supports two auth modes:
+  - API key (USE_GEMINI_API_KEY=true) — for local dev / personal keys via google-genai SDK
+  - Vertex AI (default) — for production Cloud Run using the service account
+
+Safety settings are explicitly configured to ensure consistent content moderation
+across model updates.
 """
 
 from __future__ import annotations
@@ -11,36 +14,10 @@ from __future__ import annotations
 import logging
 from typing import AsyncGenerator
 
-import vertexai
-from vertexai.generative_models import (
-    GenerativeModel,
-    ChatSession,
-    GenerationConfig,
-    HarmCategory,
-    HarmBlockThreshold,
-    Content,
-    Part,
-)
-
 from config import Settings
 from models import KnowledgeLevel, LearningStyle
 
 logger = logging.getLogger(__name__)
-
-# Explicit safety settings — required for predictable educational content moderation
-_SAFETY_SETTINGS = {
-    HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
-    HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
-    HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
-    HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
-}
-
-_GENERATION_CONFIG = GenerationConfig(
-    temperature=0.7,       # Balanced creativity for explanations
-    top_p=0.9,
-    max_output_tokens=1024,
-    candidate_count=1,
-)
 
 
 def _build_system_prompt(
@@ -48,10 +25,6 @@ def _build_system_prompt(
     learning_style: LearningStyle,
     topics_struggling: list[str],
 ) -> str:
-    """
-    Construct a personalized system prompt based on the user's current profile.
-    Called on every session start so the model always reflects the latest profile.
-    """
     level_guidance = {
         KnowledgeLevel.BEGINNER: (
             "Use simple vocabulary. Avoid jargon. Explain every new term. "
@@ -66,13 +39,11 @@ def _build_system_prompt(
             "trade-offs, and nuances. Challenge the user with thought experiments."
         ),
     }
-
     style_guidance = {
         LearningStyle.CONCEPTUAL: "Lead with the theory and mental model, then illustrate.",
         LearningStyle.EXAMPLE_BASED: "Lead with a concrete example or analogy, then derive the concept.",
         LearningStyle.VISUAL: "Use ASCII diagrams, bullet-point structures, and visual metaphors where helpful.",
     }
-
     struggling_section = ""
     if topics_struggling:
         topics = ", ".join(topics_struggling)
@@ -80,7 +51,6 @@ def _build_system_prompt(
             f"\nThe user has previously struggled with: {topics}. "
             "When these topics arise, be especially patient and approach from a different angle."
         )
-
     return (
         "You are an intelligent, empathetic learning companion. "
         "Your sole purpose is to help the user understand concepts clearly and deeply.\n\n"
@@ -91,53 +61,39 @@ def _build_system_prompt(
         "After every explanation, end with ONE concise comprehension question "
         "to check understanding — never more than one. "
         "If the user seems confused, rephrase using a different approach rather than repeating. "
-        "Track the user's understanding signals (hesitations, wrong answers, requests to repeat) "
-        "and adjust complexity accordingly. "
         "Do not go off-topic. Politely redirect if the user asks unrelated questions."
     )
 
 
 class GeminiService:
-    """Manages Vertex AI Gemini model interactions with per-session chat history."""
+    """Manages Gemini model interactions. Works with both API key and Vertex AI auth."""
 
     def __init__(self, settings: Settings) -> None:
-        vertexai.init(project=settings.project_id, location=settings.location)
+        self._settings = settings
         self._model_name = settings.gemini_model
-        self._sessions: dict[str, ChatSession] = {}
-        logger.info("GeminiService initialised", extra={"model": self._model_name})
+        self._use_api_key = settings.use_gemini_api_key and bool(settings.gemini_api_key)
 
-    def _get_or_create_session(
+        if self._use_api_key:
+            # Direct API key mode — no GCP project auth needed
+            from google import genai
+            self._client = genai.Client(api_key=settings.gemini_api_key)
+            logger.info("GeminiService: using direct API key", extra={"model": self._model_name})
+        else:
+            # Vertex AI mode — uses service account / ADC credentials
+            import vertexai
+            vertexai.init(project=settings.project_id, location=settings.location)
+            logger.info("GeminiService: using Vertex AI", extra={"model": self._model_name})
+
+        # In-memory chat sessions keyed by session_id
+        self._sessions: dict = {}
+
+    def _get_system_prompt(
         self,
-        session_id: str,
         knowledge_level: KnowledgeLevel,
         learning_style: LearningStyle,
         topics_struggling: list[str],
-        history: list[dict],
-    ) -> ChatSession:
-        """
-        Return an existing in-memory session or rebuild one from Firestore history.
-        Rebuilding from history ensures continuity after a Cloud Run cold start.
-        """
-        if session_id in self._sessions:
-            return self._sessions[session_id]
-
-        system_prompt = _build_system_prompt(knowledge_level, learning_style, topics_struggling)
-        model = GenerativeModel(
-            model_name=self._model_name,
-            system_instruction=system_prompt,
-            safety_settings=_SAFETY_SETTINGS,
-            generation_config=_GENERATION_CONFIG,
-        )
-
-        # Reconstruct conversation history from Firestore so context survives restarts
-        reconstructed: list[Content] = []
-        for turn in history:
-            reconstructed.append(Content(role="user", parts=[Part.from_text(turn["user"])]))
-            reconstructed.append(Content(role="model", parts=[Part.from_text(turn["model"])]))
-
-        session = model.start_chat(history=reconstructed)
-        self._sessions[session_id] = session
-        return session
+    ) -> str:
+        return _build_system_prompt(knowledge_level, learning_style, topics_struggling)
 
     async def send_message_stream(
         self,
@@ -148,20 +104,87 @@ class GeminiService:
         topics_struggling: list[str],
         history: list[dict],
     ) -> AsyncGenerator[str, None]:
-        """Stream Gemini response tokens for low perceived latency."""
-        session = self._get_or_create_session(
-            session_id, knowledge_level, learning_style, topics_struggling, history
-        )
+        if self._use_api_key:
+            async for token in self._stream_api_key(
+                session_id, message, knowledge_level, learning_style, topics_struggling, history
+            ):
+                yield token
+        else:
+            async for token in self._stream_vertex(
+                session_id, message, knowledge_level, learning_style, topics_struggling, history
+            ):
+                yield token
 
+    async def _stream_api_key(
+        self, session_id, message, knowledge_level, learning_style, topics_struggling, history
+    ) -> AsyncGenerator[str, None]:
+        from google import genai
+        from google.genai import types
+
+        system_prompt = self._get_system_prompt(knowledge_level, learning_style, topics_struggling)
+
+        # Build contents array from history + current message
+        contents = []
+        for turn in history:
+            contents.append(types.Content(role="user", parts=[types.Part(text=turn["user"])]))
+            contents.append(types.Content(role="model", parts=[types.Part(text=turn["model"])]))
+        contents.append(types.Content(role="user", parts=[types.Part(text=message)]))
+
+        try:
+            response = self._client.models.generate_content_stream(
+                model=self._model_name,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=0.7,
+                    max_output_tokens=1024,
+                    safety_settings=[
+                        types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_MEDIUM_AND_ABOVE"),
+                        types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_MEDIUM_AND_ABOVE"),
+                        types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_MEDIUM_AND_ABOVE"),
+                        types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_MEDIUM_AND_ABOVE"),
+                    ],
+                ),
+            )
+            for chunk in response:
+                if chunk.text:
+                    yield chunk.text
+        except Exception as exc:
+            logger.error("Gemini API key stream error", extra={"session_id": session_id, "error": str(exc)})
+            yield "I encountered an issue. Please try again."
+
+    async def _stream_vertex(
+        self, session_id, message, knowledge_level, learning_style, topics_struggling, history
+    ) -> AsyncGenerator[str, None]:
+        from vertexai.generative_models import (
+            GenerativeModel, GenerationConfig, HarmCategory, HarmBlockThreshold, Content, Part
+        )
+        safety = {
+            HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
+            HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
+            HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
+            HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
+        }
+        model = GenerativeModel(
+            model_name=self._model_name,
+            system_instruction=self._get_system_prompt(knowledge_level, learning_style, topics_struggling),
+            safety_settings=safety,
+            generation_config=GenerationConfig(temperature=0.7, max_output_tokens=1024),
+        )
+        reconstructed = []
+        for turn in history:
+            reconstructed.append(Content(role="user", parts=[Part.from_text(turn["user"])]))
+            reconstructed.append(Content(role="model", parts=[Part.from_text(turn["model"])]))
+
+        session = model.start_chat(history=reconstructed)
         try:
             responses = session.send_message(message, stream=True)
             for chunk in responses:
                 if chunk.text:
                     yield chunk.text
         except Exception as exc:
-            logger.error("Gemini stream error", extra={"session_id": session_id, "error": str(exc)})
-            # Yield a safe fallback rather than exposing internal error details to the client
-            yield "I encountered an issue generating a response. Please try again."
+            logger.error("Vertex AI stream error", extra={"session_id": session_id, "error": str(exc)})
+            yield "I encountered an issue. Please try again."
 
     async def send_message(
         self,
@@ -172,17 +195,12 @@ class GeminiService:
         topics_struggling: list[str],
         history: list[dict],
     ) -> str:
-        """Non-streaming send — used by assessment and internal scoring logic."""
-        session = self._get_or_create_session(
-            session_id, knowledge_level, learning_style, topics_struggling, history
-        )
-        try:
-            response = session.send_message(message)
-            return response.text
-        except Exception as exc:
-            logger.error("Gemini send error", extra={"session_id": session_id, "error": str(exc)})
-            return "Unable to process response. Please try again."
+        parts = []
+        async for token in self.send_message_stream(
+            session_id, message, knowledge_level, learning_style, topics_struggling, history
+        ):
+            parts.append(token)
+        return "".join(parts)
 
     def evict_session(self, session_id: str) -> None:
-        """Remove session from memory when user ends conversation."""
         self._sessions.pop(session_id, None)

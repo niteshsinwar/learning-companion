@@ -13,3 +13,7 @@ build/
 htmlcov/
 node_modules/
 .next/
+.DS_Store
+frontend/package-lock.json
+frontend/.next/
+frontend/node_modules/

@@ -81,15 +81,38 @@ def _check_rate_limit(user_id: str, limit: int) -> bool:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator:
     settings = get_settings()
-    app.state.gemini = GeminiService(settings)
-    app.state.firestore = FirestoreService(settings)
-    app.state.rag = RAGService(settings)
-    app.state.analytics = AnalyticsService(settings)
+
+    if settings.dev_mode:
+        # Full mock — no GCP credentials needed
+        from services.dev_stubs import (
+            DevGeminiService, DevFirestoreService,
+            DevRAGService, DevAnalyticsService,
+        )
+        app.state.gemini = DevGeminiService()
+        app.state.firestore = DevFirestoreService()
+        app.state.rag = DevRAGService()
+        app.state.analytics = DevAnalyticsService()
+        logger.info("Running in DEV MODE — all GCP services are mocked")
+    elif settings.use_gemini_api_key and settings.gemini_api_key:
+        # Hybrid mode — real Gemini via API key + in-memory Firestore (no ADC needed)
+        from services.dev_stubs import DevFirestoreService, DevRAGService, DevAnalyticsService
+        app.state.gemini = GeminiService(settings)
+        app.state.firestore = DevFirestoreService()
+        app.state.rag = DevRAGService()
+        app.state.analytics = DevAnalyticsService()
+        logger.info("Running in HYBRID MODE — real Gemini API key, in-memory storage")
+    else:
+        # Full production — Vertex AI + Firestore + Pub/Sub (requires ADC / service account)
+        app.state.gemini = GeminiService(settings)
+        app.state.firestore = FirestoreService(settings)
+        app.state.rag = RAGService(settings)
+        app.state.analytics = AnalyticsService(settings)
+        await app.state.rag.seed_knowledge_base()
+        logger.info("Running in PRODUCTION MODE — all GCP services active")
+
     app.state.learning = LearningService(
         app.state.gemini, app.state.firestore, app.state.rag, app.state.analytics
     )
-    # Seed the knowledge base on startup (idempotent — no-ops if already seeded)
-    await app.state.rag.seed_knowledge_base()
     logger.info(
         "Learning Companion started",
         extra={"project": settings.project_id, "environment": settings.environment},
