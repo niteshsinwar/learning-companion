@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from typing import AsyncGenerator
 
+from typing import TYPE_CHECKING
 from models import KnowledgeLevel, ChatResponse
 from services.gemini_service import GeminiService
 from services.firestore_service import FirestoreService
@@ -105,11 +106,15 @@ class LearningService:
         firestore: FirestoreService,
         rag: RAGService | None = None,
         analytics: AnalyticsService | None = None,
+        bigquery=None,
+        language=None,
     ) -> None:
         self._gemini = gemini
         self._firestore = firestore
         self._rag = rag
         self._analytics = analytics
+        self._bigquery = bigquery
+        self._language = language
 
     async def process_message_stream(
         self,
@@ -130,7 +135,17 @@ class LearningService:
             profile = UserProfile(user_id=user_id, display_name="Learner")
 
         history = await self._firestore.get_history(session_id)
-        understanding_score = _estimate_understanding(message)
+
+        # Use Cloud Natural Language sentiment analysis when available (richer signal)
+        # Falls back to keyword heuristics so the service is never blocked on NLP failures
+        if self._language:
+            try:
+                sentiment = self._language.analyse_sentiment(message)
+                understanding_score = self._language.sentiment_to_understanding(sentiment)
+            except Exception:
+                understanding_score = _estimate_understanding(message)
+        else:
+            understanding_score = _estimate_understanding(message)
 
         # Augment message with retrieved reference context (RAG)
         rag_context = ""
@@ -153,6 +168,18 @@ class LearningService:
             yield token
 
         full_response = "".join(full_response_parts)
+
+        # Stream event to BigQuery for longitudinal analytics (non-blocking)
+        if self._bigquery:
+            self._bigquery.stream_event(
+                event_type="CHAT_MESSAGE",
+                user_id=user_id,
+                session_id=session_id,
+                topic=topic,
+                knowledge_level=profile.knowledge_level.value,
+                understanding_score=understanding_score,
+                message_length=len(message),
+            )
 
         # Emit analytics event (non-blocking — Pub/Sub publish is fire-and-forget)
         if self._analytics:

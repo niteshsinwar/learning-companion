@@ -54,6 +54,8 @@ from services.gemini_service import GeminiService
 from services.learning_service import LearningService
 from services.rag_service import RAGService
 from services.analytics_service import AnalyticsService
+from services.bigquery_service import BigQueryService
+from services.language_service import LanguageService
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +94,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         app.state.firestore = DevFirestoreService()
         app.state.rag = DevRAGService()
         app.state.analytics = DevAnalyticsService()
+        app.state.bigquery = None
+        app.state.language = None
         logger.info("Running in DEV MODE — all GCP services are mocked")
     elif settings.use_gemini_api_key and settings.gemini_api_key:
         # Hybrid mode — real Gemini via API key + in-memory Firestore (no ADC needed)
@@ -100,18 +104,27 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         app.state.firestore = DevFirestoreService()
         app.state.rag = DevRAGService()
         app.state.analytics = DevAnalyticsService()
-        logger.info("Running in HYBRID MODE — real Gemini API key, in-memory storage")
+        app.state.bigquery = BigQueryService(settings)
+        app.state.language = LanguageService(settings)
+        logger.info("Running in HYBRID MODE — real Gemini API key + BigQuery + NLP")
     else:
         # Full production — Vertex AI + Firestore + Pub/Sub (requires ADC / service account)
         app.state.gemini = GeminiService(settings)
         app.state.firestore = FirestoreService(settings)
         app.state.rag = RAGService(settings)
         app.state.analytics = AnalyticsService(settings)
+        app.state.bigquery = BigQueryService(settings)
+        app.state.language = LanguageService(settings)
         await app.state.rag.seed_knowledge_base()
         logger.info("Running in PRODUCTION MODE — all GCP services active")
 
     app.state.learning = LearningService(
-        app.state.gemini, app.state.firestore, app.state.rag, app.state.analytics
+        app.state.gemini,
+        app.state.firestore,
+        app.state.rag,
+        app.state.analytics,
+        app.state.bigquery,
+        getattr(app.state, "language", None),
     )
     logger.info(
         "Learning Companion started",
@@ -189,6 +202,14 @@ def get_learning_service(request: Request) -> LearningService:
 
 def get_firestore(request: Request) -> FirestoreService:
     return request.app.state.firestore
+
+
+def get_bigquery(request: Request):
+    return request.app.state.bigquery
+
+
+def get_language(request: Request):
+    return request.app.state.language
 
 
 # ── Health & readiness ────────────────────────────────────────────────────────
@@ -369,6 +390,96 @@ async def assess_answer(
             pass
 
     return {"score": 0.5, "feedback": "Assessment completed."}
+
+
+# ── BigQuery analytics ────────────────────────────────────────────────────────
+
+@app.get(
+    "/api/analytics/{user_id}",
+    tags=["analytics"],
+    summary="Fetch user understanding trend from BigQuery",
+)
+async def get_user_analytics(
+    user_id: str,
+    bq: BigQueryService = Depends(get_bigquery),
+):
+    """
+    Queries BigQuery for the user's last 10 learning events.
+    Uses parameterised SQL to prevent injection attacks.
+    Falls back gracefully when BigQuery is unavailable.
+    """
+    if bq is None:
+        return {"events": [], "note": "BigQuery not available in dev mode"}
+    trend = bq.query_user_trend(user_id, limit=10)
+    return {"user_id": user_id, "events": trend, "count": len(trend)}
+
+
+# ── Multilingual chat ─────────────────────────────────────────────────────────
+
+@app.post(
+    "/api/chat/multilingual",
+    response_model=ChatResponse,
+    tags=["chat"],
+    summary="Language-aware chat: auto-detects and translates non-English messages",
+)
+async def chat_multilingual(
+    body: ChatRequest,
+    svc: LearningService = Depends(get_learning_service),
+    lang_svc: LanguageService = Depends(get_language),
+    bq: BigQueryService = Depends(get_bigquery),
+):
+    """
+    Extends the standard chat endpoint with:
+    1. Cloud Translation API — detects user language, translates to English for Gemini
+    2. Cloud Natural Language API — sentiment analysis for richer understanding scoring
+    3. BigQuery streaming insert — persists event for cohort analytics
+    4. Translates Gemini's response back to the user's language
+    """
+    s = get_settings()
+    if not _check_rate_limit(body.user_id, s.rate_limit_rpm):
+        raise HTTPException(status_code=429, detail="Too many requests")
+
+    # Step 1: Detect language and translate to English
+    detected_lang = "en"
+    translated_message = body.message
+    if lang_svc:
+        detected_lang = lang_svc.detect_language(body.message)
+        if detected_lang != "en":
+            translated_message = lang_svc.translate_to_english(body.message, detected_lang)
+
+    # Step 2: Sentiment-based understanding scoring (richer than keyword heuristics)
+    understanding_score = 0.5
+    if lang_svc:
+        sentiment = lang_svc.analyse_sentiment(body.message)
+        understanding_score = lang_svc.sentiment_to_understanding(sentiment)
+
+    # Step 3: Get Gemini response on the (translated) message
+    translated_body = body.model_copy(update={"message": translated_message})
+    result = await svc.get_chat_response(
+        session_id=body.session_id,
+        user_id=body.user_id,
+        message=translated_message,
+        topic=body.topic,
+    )
+
+    # Step 4: Translate response back to user's language
+    if lang_svc and detected_lang != "en":
+        result.response = lang_svc.translate_from_english(result.response, detected_lang)
+
+    # Step 5: Stream event to BigQuery for analytics
+    if bq:
+        bq.stream_event(
+            event_type="CHAT_MESSAGE",
+            user_id=body.user_id,
+            session_id=body.session_id,
+            topic=body.topic,
+            knowledge_level=result.knowledge_level.value,
+            understanding_score=understanding_score,
+            message_length=len(body.message),
+        )
+
+    result.understanding_score = understanding_score
+    return result
 
 
 # ── Onboarding & curriculum planning ─────────────────────────────────────────

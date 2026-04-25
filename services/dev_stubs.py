@@ -197,3 +197,31 @@ class DevAnalyticsService:
 
     def track_topic_mastered(self, **kwargs) -> None:
         pass
+
+
+class DevBigQueryService:
+    def stream_event(self, **kwargs) -> None:
+        pass
+
+    def stream_session_summary(self, **kwargs) -> None:
+        pass
+
+    def query_user_trend(self, user_id: str, limit: int = 10) -> list:
+        return []
+
+
+class DevLanguageService:
+    def analyse_sentiment(self, text: str) -> dict:
+        return {"score": 0.0, "magnitude": 0.0}
+
+    def sentiment_to_understanding(self, sentiment: dict) -> float:
+        return 0.5
+
+    def detect_language(self, text: str) -> str:
+        return "en"
+
+    def translate_to_english(self, text: str, source_language: str) -> str:
+        return text
+
+    def translate_from_english(self, text: str, target_language: str) -> str:
+        return text
